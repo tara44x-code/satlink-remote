@@ -59,6 +59,7 @@ jobs:
           Copy-Item README_2_3_0_NEON_AR.txt $out/
           Copy-Item UNIFIED_START_HERE_AR.txt $out/
           Copy-Item REMOVE_OLD_SEPARATE_AUTOSTART.bat $out/
+          Copy-Item ALLOW_FIREWALL.bat $out/
           Compress-Archive -Path $out -DestinationPath "$out.zip" -Force
 
       - name: Upload to release
