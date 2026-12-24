@@ -1,25 +1,69 @@
 name: Build Windows + Android
 
+# Automatic release: change the number in the VERSION file and push to main ->
+# a release with that number is created, built and published (apps update themselves).
+# A release made by hand on GitHub is built the same way.
 on:
+  push:
+    branches: [main]
+    paths: [VERSION]
   release:
     types: [published]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to attach the files to (example: 2.3.0)"
+        description: "Release tag to attach the files to (example: 2.5.0)"
         required: true
-        default: "2.3.0"
+        default: "2.5.0"
 
 permissions:
   contents: write
 
-env:
-  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+concurrency:
+  group: build-release
+  cancel-in-progress: false
 
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      build: ${{ steps.v.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REL_TAG: ${{ github.event.release.tag_name }}
+          IN_TAG: ${{ inputs.tag }}
+        run: |
+          if [ "$EVENT" = "release" ]; then TAG="$REL_TAG";
+          elif [ "$EVENT" = "workflow_dispatch" ]; then TAG="$IN_TAG";
+          else TAG="$(tr -d ' \r\n' < VERSION)"; fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT" = "push" ]; then
+            if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "Release $TAG already exists - nothing to do"
+              echo "build=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            NOTES="README_$(echo "$TAG" | tr . _)_AR.txt"
+            if [ -f "$NOTES" ]; then
+              gh release create "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --notes-file "$NOTES"
+            else
+              gh release create "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --generate-notes
+            fi
+          fi
+          echo "build=true" >> "$GITHUB_OUTPUT"
+
   windows:
     name: Windows ${{ matrix.arch }}
+    needs: prepare
+    if: needs.prepare.outputs.build == 'true'
     runs-on: windows-latest
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
     strategy:
       fail-fast: false
       matrix:
@@ -80,7 +124,11 @@ jobs:
 
   android:
     name: Android APK
+    needs: prepare
+    if: needs.prepare.outputs.build == 'true'
     runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
 
