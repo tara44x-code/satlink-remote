@@ -20,6 +20,7 @@ public class MainActivity extends Activity {
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
         prefs = getSharedPreferences("satlink_remote_pro", MODE_PRIVATE);
+        Net.init(this);
         build();
         loadSavedDevices();
         renderList();
@@ -42,6 +43,9 @@ public class MainActivity extends Activity {
         String relay = u.getQueryParameter("relay"), ts = u.getQueryParameter("ts"), token = u.getQueryParameter("token");
         int port = 47655;
         try { port = Integer.parseInt(u.getQueryParameter("port")); } catch (Exception ignored) {}
+        if (id != null && ts != null) {
+            try { prefs.edit().putString("ts_" + id, new java.net.URL(ts).getHost()).apply(); } catch (Exception ignored) {}
+        }
         if (ip != null && id != null) {
             addOrUpdateDevice(new DeviceInfo(id, name == null || name.isEmpty() ? "حاسبتي" : name, ip, port, "PRO"), true);
             renderList();
@@ -156,6 +160,9 @@ public class MainActivity extends Activity {
     }
 
     void addOrUpdateDevice(DeviceInfo d, boolean save) {
+        if (!d.viaRelay && d.ip != null && !d.ip.equals("RELAY")) {
+            prefs.edit().putString("lan_" + d.id, d.ip + ":" + d.port).apply(); // remembered for automatic fallback
+        }
         for (DeviceInfo x: devices) {
             if (x.id.equals(d.id)) {
                 // الاسم يبقى الاسم الذي اختاره المستخدم، لكن IP يتحدث تلقائياً.
@@ -195,6 +202,10 @@ public class MainActivity extends Activity {
         Button files = btn("مدير الملفات");
         Neon.style(files, Neon.accentFromLegacy(Color.rgb(35,134,54)));
         card.addView(files, Neon.btnLp(this));
+        Button check = btn("🩺 فحص الاتصال");
+        Neon.style(check, Neon.CYAN);
+        card.addView(check, Neon.btnLp(this));
+        check.setOnClickListener(v -> diagnose(d));
         Button rename = btn("إعادة تسمية");
         Neon.style(rename, Neon.accentFromLegacy(Color.rgb(23,38,61)));
         card.addView(rename, Neon.btnLp(this));
@@ -250,6 +261,103 @@ public class MainActivity extends Activity {
 
     String friendlyError(Exception e) { return Errors.friendly(e, null); }
 
+    // ---------------- self-healing route (2.5.0) ----------------
+    /** All the ways this phone can reach the PC, fastest first: {url, label}. */
+    java.util.List<String[]> routes(DeviceInfo d) {
+        java.util.LinkedHashMap<String, String> m = new java.util.LinkedHashMap<>();
+        if (!d.viaRelay) m.put(d.baseUrl(), "وايفاي البيت");
+        String lan = prefs.getString("lan_" + d.id, "");
+        if (!lan.isEmpty()) m.put("http://" + lan, "وايفاي البيت");
+        String tsHost = prefs.getString("ts_" + d.id, "");
+        if (!tsHost.isEmpty()) m.put("http://" + tsHost + ":47655", "Tailscale مباشر");
+        String tok = prefs.getString("owner_token", "SLR-CHANGE-ME-PRO-2026");
+        try {
+            String enc = java.net.URLEncoder.encode(tok, "UTF-8");
+            for (String key : new String[]{"relay_server_ts", "relay_server", "relay_server_lan"}) {
+                String r = cleanUrl(prefs.getString(key, ""));
+                if (!r.isEmpty()) m.put(r + "/api/relay/" + enc + "/" + d.id, key.equals("relay_server_ts") || r.contains("://100.") ? "Relay عبر Tailscale" : "Relay");
+            }
+        } catch (Exception ignored) {}
+        if (d.viaRelay) m.put(d.baseUrl(), "Relay");
+        java.util.ArrayList<String[]> out = new java.util.ArrayList<>();
+        for (java.util.Map.Entry<String, String> e : m.entrySet()) out.add(new String[]{e.getKey(), e.getValue()});
+        return out;
+    }
+
+    /** Tries every route and returns the first that answers with this PC's id (run off the UI thread). */
+    String[] findRoute(DeviceInfo d) {
+        for (String[] r : routes(d)) {
+            try {
+                String[] res = Net.rawGet(r[0] + "/api/info", 2500);
+                if ("200".equals(res[0]) && new JSONObject(res[1]).optString("device_id").equals(d.id)) return r;
+            } catch (Exception ignored) {}
+        }
+        return null;
+    }
+
+    String networkName() {
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            android.net.NetworkCapabilities nc = cm.getNetworkCapabilities(cm.getActiveNetwork());
+            if (nc == null) return "ماكو إنترنت ❌";
+            String base = nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ? "وايفاي"
+                    : nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) ? "بيانات الموبايل" : "شبكة";
+            if (nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) base += " + VPN/Tailscale";
+            return base;
+        } catch (Exception e) { return "غير معروف"; }
+    }
+
+    /** 🩺 Connection check: tests every route + PIN and says exactly what is wrong. */
+    void diagnose(DeviceInfo d) {
+        AlertDialog dlg = new AlertDialog.Builder(this).setTitle("🩺 فحص الاتصال: " + d.name)
+                .setMessage("جاري الفحص...").setPositiveButton("تمام", null).show();
+        new Thread(() -> {
+            StringBuilder sb = new StringBuilder();
+            sb.append("شبكة الموبايل: ").append(networkName()).append("\n\n");
+            String working = null;
+            java.util.List<String[]> rs = routes(d);
+            if (rs.isEmpty()) sb.append("ماكو أي عنوان محفوظ. امسح QR الحاسبة.\n");
+            for (String[] r : rs) {
+                String line;
+                try {
+                    String[] res = Net.rawGet(r[0] + "/api/info", 3000);
+                    if ("200".equals(res[0]) && new JSONObject(res[1]).optString("device_id").equals(d.id)) {
+                        line = "✅ " + r[1];
+                        if (working == null) working = r[0];
+                    } else if (res[1].contains("غير متصل بالـ Relay") || "503".equals(res[0])) {
+                        line = "⚠ " + r[1] + ": السيرفر شغال بس الحاسبة مو مربوطة بيه (اضغط تشغيل Relay بالبرنامج)";
+                    } else if ("401".equals(res[0])) {
+                        line = "⚠ " + r[1] + ": Owner Token مو نفسه";
+                    } else {
+                        line = "❌ " + r[1] + ": يرد بس مو هاي الحاسبة (" + res[0] + ")";
+                    }
+                } catch (Exception e) {
+                    line = "❌ " + r[1] + ": " + Errors.friendly(e, r[0]);
+                }
+                sb.append(line).append("\n");
+            }
+            sb.append("\n");
+            String pin = prefs.getString("pin_" + d.id, "");
+            if (working == null) {
+                sb.append("النتيجة: ماكو طريق يوصل للحاسبة هسه.\n");
+                sb.append("• تأكد إن الحاسبة شغالة وبرنامج SatLink مفتوح.\n");
+                sb.append("• إذا إنت برّه البيت: شغّل Tailscale بالموبايل.\n");
+                sb.append("• إذا بالبيت: نفس الوايفاي + اضغط فتح جدار الحماية بالبرنامج.");
+            } else if (pin.isEmpty()) {
+                sb.append("النتيجة: الحاسبة توصل ✅ (PIN مو محفوظ، ما فحصته)");
+            } else {
+                try {
+                    Net.postJson(working + "/api/auth", pin, new JSONObject());
+                    sb.append("PIN المحفوظ: ✅ صحيح\n\nالنتيجة: كلشي تمام ✅");
+                } catch (Exception e) {
+                    sb.append("PIN المحفوظ: ❌ ").append(Errors.friendly(e, working));
+                }
+            }
+            final String report = sb.toString();
+            runOnUiThread(() -> { if (dlg.isShowing()) dlg.setMessage(report); });
+        }).start();
+    }
+
     String pinError(Exception e, String url, String pin) {
         String msg = Errors.friendly(e, url);
         if (msg.startsWith("PIN") && "1234".equals(pin)) msg += " (1234 هو Master PIN، مو PIN الاتصال)";
@@ -274,21 +382,25 @@ public class MainActivity extends Activity {
                 .setView(box)
                 .setPositiveButton("دخول", (di,w)->{
                     String pin = normalizePin(input.getText().toString());
+                    status.setText("جاري البحث عن أسرع طريق للحاسبة...");
                     new Thread(() -> {
+                        String[] route = findRoute(d);
+                        String url = route == null ? d.baseUrl() : route[0];
+                        if (route != null) runOnUiThread(() -> status.setText("متصل عبر: " + route[1]));
                         try {
-                            Net.postJson(d.baseUrl()+"/api/auth", pin, new JSONObject());
+                            Net.postJson(url+"/api/auth", pin, new JSONObject());
                             if (remember.isChecked()) prefs.edit().putString("pin_" + d.id, pin).apply();
                             else prefs.edit().remove("pin_" + d.id).apply();
                             runOnUiThread(() -> {
                                 Intent in = new Intent(this, RemoteActivity.class);
-                                in.putExtra("url", d.baseUrl());
+                                in.putExtra("url", url);
                                 in.putExtra("pin", pin);
                                 in.putExtra("name", d.name);
                                 startActivity(in);
                             });
                         } catch(Exception e) {
                             prefs.edit().remove("pin_" + d.id).apply();
-                            runOnUiThread(() -> Toast.makeText(this, "فشل الدخول: " + pinError(e, d.baseUrl(), pin), Toast.LENGTH_LONG).show());
+                            runOnUiThread(() -> Toast.makeText(this, "فشل الدخول: " + pinError(e, url, pin) + (route == null ? "\nاضغط 🩺 فحص الاتصال حتى تعرف السبب." : ""), Toast.LENGTH_LONG).show());
                         }
                     }).start();
                 })
@@ -314,21 +426,25 @@ public class MainActivity extends Activity {
                 .setView(box)
                 .setPositiveButton("فتح الملفات", (di,w)->{
                     String pin = normalizePin(input.getText().toString());
+                    status.setText("جاري البحث عن أسرع طريق للحاسبة...");
                     new Thread(() -> {
+                        String[] route = findRoute(d);
+                        String url = route == null ? d.baseUrl() : route[0];
+                        if (route != null) runOnUiThread(() -> status.setText("متصل عبر: " + route[1]));
                         try {
-                            Net.postJson(d.baseUrl()+"/api/auth", pin, new JSONObject());
+                            Net.postJson(url+"/api/auth", pin, new JSONObject());
                             if (remember.isChecked()) prefs.edit().putString("pin_" + d.id, pin).apply();
                             else prefs.edit().remove("pin_" + d.id).apply();
                             runOnUiThread(() -> {
                                 Intent in = new Intent(this, FileTransferActivity.class);
-                                in.putExtra("url", d.baseUrl());
+                                in.putExtra("url", url);
                                 in.putExtra("pin", pin);
                                 in.putExtra("name", d.name);
                                 startActivity(in);
                             });
                         } catch(Exception e) {
                             prefs.edit().remove("pin_" + d.id).apply();
-                            runOnUiThread(() -> Toast.makeText(this, "فشل الدخول: " + pinError(e, d.baseUrl(), pin), Toast.LENGTH_LONG).show());
+                            runOnUiThread(() -> Toast.makeText(this, "فشل الدخول: " + pinError(e, url, pin) + (route == null ? "\nاضغط 🩺 فحص الاتصال حتى تعرف السبب." : ""), Toast.LENGTH_LONG).show());
                         }
                     }).start();
                 })

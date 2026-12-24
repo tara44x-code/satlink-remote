@@ -74,7 +74,13 @@ public class RemoteActivity extends Activity {
     // ---- panel ----
     boolean panelOpen = false;
     int currentTab = 0;
-    String[] tabNames = {"🖱 الماوس", "⌨ المفاتيح", "⚡ اختصارات", "🖥 العرض", "⏻ الطاقة"};
+    String[] tabNames = {"🖱 الماوس", "⌨ المفاتيح", "⚡ اختصارات", "🖥 العرض", "⏻ الطاقة", "🛡 الجلسات"};
+
+    // ---- 2.5.0: sessions, clipboard, sound ----
+    volatile JSONArray sessions = new JSONArray();
+    final java.util.HashSet<String> knownSessions = new java.util.HashSet<>();
+    boolean sessionsSeeded = false;
+    AudioPlayer audio = new AudioPlayer();
     int insetL = 0, insetT = 0, insetR = 0, insetB = 0;
 
     ScaleGestureDetector scaleDetector;
@@ -85,6 +91,7 @@ public class RemoteActivity extends Activity {
         pin = getIntent().getStringExtra("pin");
         name = getIntent().getStringExtra("name");
         if (name == null) name = "حاسبتي";
+        Net.init(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (Build.VERSION.SDK_INT >= 28) {
             WindowManager.LayoutParams lp = getWindow().getAttributes();
@@ -96,10 +103,12 @@ public class RemoteActivity extends Activity {
         build();
         hideBars();
         startStream();
+        startSessionWatcher();
     }
 
     @Override protected void onDestroy() {
         running = false;
+        audio.stop();
         super.onDestroy();
     }
 
@@ -397,6 +406,8 @@ public class RemoteActivity extends Activity {
                 items.add(key("PgDn", "pagedown"));
                 items.add(key("Space", "space"));
                 items.add(key("F5", "f5"));
+                items.add(action("📋 لصق من الموبايل", Neon.GREEN, this::pastePhoneToPc));
+                items.add(action("📥 نسخ من الحاسبة", Neon.GREEN, this::copyPcToPhone));
                 break;
             }
             case 2: { // shortcuts
@@ -425,6 +436,7 @@ public class RemoteActivity extends Activity {
                 }));
                 items.add(action("ضبط الزوم", Neon.PURPLE, () -> { zoom = 1f; panX = 0; panY = 0; updateImageMatrix(); }));
                 items.add(action("⟳ إعادة اتصال", Neon.CYAN, this::reconnect));
+                items.add(action(audio.isRunning() ? "🔊 الصوت: ON" : "🔇 الصوت: OFF", audio.isRunning() ? Neon.GREEN : Neon.PURPLE, this::toggleAudio));
                 break;
             }
             case 4: { // power
@@ -433,6 +445,24 @@ public class RemoteActivity extends Activity {
                 items.add(action("⟳ إعادة تشغيل", Neon.AMBER, () -> confirmPower("restart", "إعادة تشغيل الحاسبة خلال 10 ثواني؟")));
                 items.add(action("⏻ إطفاء", Neon.RED, () -> confirmPower("shutdown", "إطفاء الحاسبة خلال 10 ثواني؟")));
                 items.add(action("إلغاء الإطفاء", Neon.GREEN, () -> sendPower("cancel")));
+                break;
+            }
+            case 5: { // sessions: who is connected to this PC
+                items.add(action("⟳ تحديث", Neon.CYAN, () -> new Thread(this::pollSessions).start()));
+                JSONArray arr = sessions;
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    String nm = o.optString("name", "موبايل");
+                    if (o.optBoolean("me")) {
+                        Button me = Neon.smallButton(this, "📱 " + nm + " (أنت)", Neon.GREEN);
+                        me.setEnabled(false);
+                        items.add(me);
+                    } else {
+                        final String cid = o.optString("cid"), nmF = nm;
+                        items.add(action("⛔ فصل " + nm, Neon.RED, () -> confirmKick(cid, nmF)));
+                    }
+                }
                 break;
             }
         }
@@ -684,7 +714,9 @@ public class RemoteActivity extends Activity {
         miniInfo.setTextColor(Neon.CYAN);
         miniInfo.setText("● " + currentFps + " FPS · " + lastLatencyMs + "ms");
         hud.setText("● " + name + "  |  " + qualityNames[qualityIndex] + "  |  " + currentFps + " FPS  |  " + lastLatencyMs + "ms"
-                + (touchpadMode ? "  |  Touchpad" : "") + (dragMode ? "  |  سحب" : ""));
+                + (touchpadMode ? "  |  Touchpad" : "") + (dragMode ? "  |  سحب" : "")
+                + (sessions.length() > 1 ? "  |  👥 " + sessions.length() : "")
+                + (audio.isRunning() ? "  |  🔊" : ""));
     }
 
     String friendly(Exception e) {
@@ -840,6 +872,115 @@ public class RemoteActivity extends Activity {
                 runOnUiThread(() -> toast("فشل: " + friendly(e)));
             }
         }).start();
+    }
+
+    // ---------------- sessions ----------------
+    void startSessionWatcher() {
+        new Thread(() -> {
+            while (running) {
+                pollSessions();
+                try { Thread.sleep(10000); } catch (Exception ignored) {}
+            }
+        }).start();
+    }
+
+    void pollSessions() {
+        try {
+            JSONObject o = new JSONObject(Net.getText(baseUrl + "/api/sessions", pin));
+            JSONArray arr = o.optJSONArray("sessions");
+            if (arr == null) return;
+            sessions = arr;
+            java.util.ArrayList<String> newcomers = new java.util.ArrayList<>();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject s = arr.getJSONObject(i);
+                String cid = s.optString("cid");
+                if (!knownSessions.contains(cid)) {
+                    knownSessions.add(cid);
+                    if (!s.optBoolean("me")) newcomers.add(s.optString("name", "موبايل"));
+                }
+            }
+            final boolean alert = !newcomers.isEmpty();
+            final String who = android.text.TextUtils.join("، ", newcomers);
+            final boolean first = !sessionsSeeded;
+            sessionsSeeded = true;
+            runOnUiThread(() -> {
+                if (alert) {
+                    String msg = (first ? "⚠ أكو جهاز ثاني متصل بحاسبتك: " : "⚠ جهاز جديد اتصل بحاسبتك: ") + who;
+                    Toast.makeText(this, msg + "\nإذا ما تعرفه افصله من تبويب الجلسات", Toast.LENGTH_LONG).show();
+                    Neon.glowText(fab, Neon.AMBER);
+                    fab.setBackground(Neon.circle(this, Neon.AMBER));
+                }
+                if (currentTab == 5) renderGrid();
+                updateHud();
+            });
+        } catch (Exception ignored) {}
+    }
+
+    void confirmKick(String cid, String nm) {
+        new AlertDialog.Builder(this)
+                .setTitle("فصل جهاز")
+                .setMessage("تفصل \"" + nm + "\" من حاسبتك؟ ما يكدر يرجع يتصل 30 دقيقة. إذا ما تعرفه، غيّر PIN من البرنامج بالحاسبة هم.")
+                .setPositiveButton("فصل", (d, w) -> new Thread(() -> {
+                    try {
+                        JSONObject o = new JSONObject();
+                        o.put("cid", cid);
+                        Net.postJson(baseUrl + "/api/sessions/kick", pin, o);
+                        runOnUiThread(() -> toast("تم الفصل ✓"));
+                        pollSessions();
+                    } catch (Exception e) {
+                        runOnUiThread(() -> toast("فشل: " + friendly(e)));
+                    }
+                }).start())
+                .setNegativeButton("إلغاء", null)
+                .setOnDismissListener(d -> hideBars())
+                .show();
+    }
+
+    // ---------------- clipboard ----------------
+    void pastePhoneToPc() {
+        android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        CharSequence t = null;
+        if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip().getItemCount() > 0) t = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
+        if (t == null || t.length() == 0) { toast("حافظة الموبايل فارغة. انسخ نص أول"); return; }
+        final String text = t.toString();
+        new Thread(() -> {
+            try {
+                JSONObject o = new JSONObject();
+                o.put("text", text); o.put("paste", true);
+                Net.postJson(baseUrl + "/api/clipboard/text", pin, o);
+                runOnUiThread(() -> toast("انلصق بالحاسبة ✓"));
+            } catch (Exception e) { runOnUiThread(() -> toast("فشل: " + friendly(e))); }
+        }).start();
+    }
+
+    void copyPcToPhone() {
+        new Thread(() -> {
+            try {
+                JSONObject o = new JSONObject(Net.getText(baseUrl + "/api/clipboard/text", pin));
+                String text = o.optString("text", "");
+                runOnUiThread(() -> {
+                    if (text.isEmpty()) { toast("حافظة الحاسبة فارغة. حدد نص واضغط نسخ Ctrl+C أول"); return; }
+                    android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("SatLink", text));
+                    toast("انتسخ للموبايل ✓ (" + text.length() + " حرف)");
+                });
+            } catch (Exception e) { runOnUiThread(() -> toast("فشل: " + friendly(e))); }
+        }).start();
+    }
+
+    // ---------------- sound ----------------
+    void toggleAudio() {
+        if (audio.isRunning()) { audio.stop(); toast("الصوت متوقف"); renderGrid(); return; }
+        if (baseUrl.contains("/api/relay/")) {
+            toast("الصوت يشتغل بس بالاتصال المباشر: وايفاي البيت أو Tailscale، مو عن طريق Relay");
+            return;
+        }
+        audio.start(baseUrl, pin, err -> runOnUiThread(() -> {
+            if (err != null) toast("توقف الصوت: " + err);
+            renderGrid(); updateHud();
+        }));
+        toast("جاري تشغيل صوت الحاسبة...");
+        renderGrid();
     }
 
     void askText() {

@@ -10,6 +10,21 @@ import java.net.*;
 import java.util.*;
 
 public class Net {
+    /** "installId|Phone model" so the PC can list connected phones and kick unknown ones. */
+    public static String CLIENT = "";
+
+    public static void init(android.content.Context c) {
+        if (!CLIENT.isEmpty()) return;
+        android.content.SharedPreferences p = c.getSharedPreferences("satlink_remote_pro", android.content.Context.MODE_PRIVATE);
+        String id = p.getString("install_id", "");
+        if (id.isEmpty()) {
+            id = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+            p.edit().putString("install_id", id).apply();
+        }
+        String model = (android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL).replaceAll("[^A-Za-z0-9 ._-]", "").trim();
+        CLIENT = id + "|" + (model.isEmpty() ? "Android" : model);
+    }
+
     public interface DiscoveryCallback { void onDevice(DeviceInfo d); void onDone(); }
     public static final int DISCOVERY_PORT = 47656;
     public static final String MAGIC = "SATLINK_REMOTE_PRO_DISCOVER";
@@ -66,7 +81,7 @@ public class Net {
         HttpURLConnection c = (HttpURLConnection)new URL(withPin(url, pin)).openConnection();
         c.setRequestMethod("POST"); c.setConnectTimeout(4000); c.setReadTimeout(7000);
         c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-        c.setRequestProperty("X-SatLink-PIN", normalizePin(pin));
+        c.setRequestProperty("X-SatLink-PIN", normalizePin(pin)); c.setRequestProperty("X-SatLink-Client", CLIENT);
         c.setDoOutput(true);
         OutputStream os = c.getOutputStream(); os.write(body.toString().getBytes("UTF-8")); os.close();
         return readResponse(c);
@@ -75,7 +90,7 @@ public class Net {
     public static String getText(String url, String pin) throws Exception {
         HttpURLConnection c = (HttpURLConnection)new URL(withPin(url, pin)).openConnection();
         c.setRequestMethod("GET"); c.setConnectTimeout(4000); c.setReadTimeout(7000);
-        c.setRequestProperty("X-SatLink-PIN", normalizePin(pin));
+        c.setRequestProperty("X-SatLink-PIN", normalizePin(pin)); c.setRequestProperty("X-SatLink-Client", CLIENT);
         return readResponse(c);
     }
 
@@ -95,7 +110,7 @@ public class Net {
         c.setUseCaches(false);
         c.setRequestProperty("Cache-Control", "no-cache");
         c.setRequestProperty("Connection", "close");
-        c.setRequestProperty("X-SatLink-PIN", normalizePin(pin));
+        c.setRequestProperty("X-SatLink-PIN", normalizePin(pin)); c.setRequestProperty("X-SatLink-Client", CLIENT);
         InputStream is = new BufferedInputStream(c.getInputStream(), 1024 * 32);
         Bitmap b = BitmapFactory.decodeStream(is); is.close(); return b;
     }
@@ -104,7 +119,7 @@ public class Net {
         String boundary = "----SatLinkRemotePRO" + System.currentTimeMillis();
         HttpURLConnection c = (HttpURLConnection)new URL(withPin(url, pin)).openConnection();
         c.setRequestMethod("POST"); c.setConnectTimeout(12000); c.setReadTimeout(240000);
-        c.setRequestProperty("X-SatLink-PIN", normalizePin(pin));
+        c.setRequestProperty("X-SatLink-PIN", normalizePin(pin)); c.setRequestProperty("X-SatLink-Client", CLIENT);
         c.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
         c.setRequestProperty("Connection", "close");
         c.setDoOutput(true);
@@ -138,7 +153,7 @@ public class Net {
         c.setRequestMethod("POST");
         c.setConnectTimeout(12000);
         c.setReadTimeout(240000);
-        c.setRequestProperty("X-SatLink-PIN", normalizePin(pin));
+        c.setRequestProperty("X-SatLink-PIN", normalizePin(pin)); c.setRequestProperty("X-SatLink-Client", CLIENT);
         c.setRequestProperty("Content-Type", "application/octet-stream");
         c.setRequestProperty("Connection", "close");
         c.setDoOutput(true);
@@ -168,7 +183,7 @@ public class Net {
     public static void downloadToUri(String url, String pin, ContentResolver resolver, Uri outUri) throws Exception {
         HttpURLConnection c = (HttpURLConnection)new URL(withPin(url, pin)).openConnection();
         c.setRequestMethod("GET"); c.setConnectTimeout(7000); c.setReadTimeout(120000);
-        c.setRequestProperty("X-SatLink-PIN", normalizePin(pin));
+        c.setRequestProperty("X-SatLink-PIN", normalizePin(pin)); c.setRequestProperty("X-SatLink-Client", CLIENT);
         if (c.getResponseCode() >= 400) throw new IOException(readResponse(c));
         InputStream in = new BufferedInputStream(c.getInputStream());
         OutputStream out = resolver.openOutputStream(outUri);

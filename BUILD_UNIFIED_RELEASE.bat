@@ -32,7 +32,7 @@ popd
 
 echo [2/2] Building SatLinkRemotePRO.exe...
 pushd "%ROOT%windows-agent"
-py -3.11 -m PyInstaller --noconfirm --clean --onefile --windowed --icon "assets\satlink_remote.ico" --name "SatLinkRemotePRO" main.py
+py -3.11 -m PyInstaller --noconfirm --clean --onefile --windowed --icon "assets\satlink_remote.ico" --collect-data soundcard --name "SatLinkRemotePRO" main.py
 if errorlevel 1 (popd & goto :FAIL)
 popd
 

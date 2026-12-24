@@ -8,7 +8,7 @@ import requests
 
 from device_identity import load_config, APP_DIR
 
-APP_VERSION = "PRO 2.2.4 Relay Client"
+APP_VERSION = "PRO 2.5.0 Neon"
 CONFIG_FILE = os.path.join(APP_DIR, "relay_config.json")
 STATUS_FILE = os.path.join(APP_DIR, "relay_status.json")
 
@@ -58,7 +58,7 @@ def register(relay_url, token, local_url):
     payload = {
         "device_id": cfg.get("device_id", ""),
         "device_name": cfg.get("device_name", "حاسبتي"),
-        "version": "PRO 2.2.4",
+        "version": APP_VERSION,
         "local_url": local_url,
     }
     r = requests.post(relay_url + "/api/agent/register", headers=headers(token), json=payload, timeout=10)

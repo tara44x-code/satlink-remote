@@ -11,10 +11,10 @@ import sys
 import threading
 import time
 from datetime import datetime
-from typing import Optional
+from typing import Any, Dict, Optional
 
 import pyautogui
-from flask import Flask, jsonify, request, send_file
+from flask import Flask, Response, g, jsonify, request, send_file
 from flask_cors import CORS
 from mss import mss
 from PIL import Image, ImageGrab
@@ -24,7 +24,7 @@ from device_identity import load_config, normalize_digits, LOG_FILE
 
 DISCOVERY_PORT = 47656
 DISCOVERY_MAGIC = b"SATLINK_REMOTE_PRO_DISCOVER"
-APP_VERSION = "PRO 2.4.0 Neon"
+APP_VERSION = "PRO 2.5.0 Neon"
 MAX_UPLOAD_MB = 300
 
 # Remote control needs instant input: no 0.1s pause after every action, and no
@@ -117,9 +117,50 @@ def normalize_pin(value) -> str:
     return normalize_digits(value)
 
 
+# ---------------- Sessions (2.5.0): who is connected, and kick ----------------
+SESSIONS: Dict[str, Dict[str, Any]] = {}
+BLOCKED: Dict[str, float] = {}
+SESSION_LOCK = threading.Lock()
+SESSION_ACTIVE_SECONDS = 120
+SESSION_HOOK = None  # set by main.py: called as SESSION_HOOK(name, ip) when a new phone connects
+
+
+def _client_info():
+    raw = request.headers.get("X-SatLink-Client") or request.args.get("cid") or ""
+    cid, _, name = str(raw).partition("|")
+    cid = re.sub(r"[^A-Za-z0-9_-]", "", cid)[:40] or ("ip-" + client_ip())
+    return cid, (name.strip()[:60] or "موبايل")
+
+
+def _touch_session(cid: str, name: str):
+    now_ts = time.time()
+    is_new = False
+    with SESSION_LOCK:
+        sess = SESSIONS.get(cid)
+        if sess is None or now_ts - sess.get("last", 0) > SESSION_ACTIVE_SECONDS:
+            is_new = True
+            sess = {"cid": cid, "name": name, "ip": client_ip(), "first": now_ts}
+            SESSIONS[cid] = sess
+        sess["last"] = now_ts
+        sess["name"] = name
+    if is_new:
+        log_event("session", f"جهاز اتصل: {name}", client_ip())
+        try:
+            if SESSION_HOOK is not None:
+                SESSION_HOOK(name, client_ip())
+        except Exception:
+            pass
+
+
 def _check_pin() -> bool:
     cfg = load_config()
+    cid, cname = _client_info()
+    until = BLOCKED.get(cid, 0)
+    if until and until > time.time():
+        g.satlink_blocked = True
+        return False
     if not cfg.get("require_pin", True):
+        _touch_session(cid, cname)
         return True
     pin = request.headers.get("X-SatLink-PIN") or request.args.get("pin") or ""
     if not pin and request.is_json:
@@ -129,7 +170,54 @@ def _check_pin() -> bool:
         pin = request.form.get("pin", "")
     pin = normalize_pin(pin)
     saved = normalize_pin(cfg.get("pin", ""))
-    return pin == saved
+    ok = pin == saved
+    if ok:
+        _touch_session(cid, cname)
+    return ok
+
+
+@app.after_request
+def _blocked_message(resp):
+    if getattr(g, "satlink_blocked", False) and resp.status_code == 401:
+        resp.set_data(json.dumps({"ok": False, "error": "تم فصل هذا الموبايل من الحاسبة. انتظر 30 دقيقة أو غيّر PIN من البرنامج."}, ensure_ascii=False))
+        resp.mimetype = "application/json"
+    return resp
+
+
+@app.get("/api/sessions")
+def sessions_list():
+    if not _check_pin():
+        return jsonify({"ok": False, "error": "PIN غير صحيح"}), 401
+    me, _ = _client_info()
+    now_ts = time.time()
+    with SESSION_LOCK:
+        out = [
+            {"cid": s_["cid"], "name": s_["name"], "ip": s_["ip"], "since": int(now_ts - s_["first"]), "me": s_["cid"] == me}
+            for s_ in SESSIONS.values() if now_ts - s_.get("last", 0) <= SESSION_ACTIVE_SECONDS
+        ]
+    out.sort(key=lambda x: (not x["me"], x["since"]))
+    return jsonify({"ok": True, "sessions": out})
+
+
+@app.post("/api/sessions/kick")
+def sessions_kick():
+    if not _check_pin():
+        return jsonify({"ok": False, "error": "PIN غير صحيح"}), 401
+    me, _ = _client_info()
+    data = request.get_json(force=True, silent=True) or {}
+    cid = str(data.get("cid", ""))
+    if not cid or cid == me:
+        return jsonify({"ok": False, "error": "ما تكدر تفصل نفسك"}), 400
+    BLOCKED[cid] = time.time() + 1800
+    with SESSION_LOCK:
+        gone = SESSIONS.pop(cid, None)
+    log_event("session", f"تم فصل جهاز: {(gone or {}).get('name', cid)}", client_ip())
+    return jsonify({"ok": True})
+
+
+def unblock_all_sessions():
+    """Called when the PIN changes: everyone has to log in again with the new PIN anyway."""
+    BLOCKED.clear()
 
 
 # ---------------- Input helpers (2.3.0) ----------------
@@ -769,6 +857,122 @@ def clipboard_set():
     return jsonify({"ok": True})
 
 
+# ---------------- Clipboard sync (2.5.0) ----------------
+def _win_clipboard_get() -> str:
+    u, k = ctypes.windll.user32, ctypes.windll.kernel32
+    u.GetClipboardData.restype = ctypes.c_void_p
+    u.GetClipboardData.argtypes = [ctypes.c_uint]
+    k.GlobalLock.restype = ctypes.c_void_p
+    k.GlobalLock.argtypes = [ctypes.c_void_p]
+    k.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    for _ in range(10):
+        if u.OpenClipboard(None):
+            break
+        time.sleep(0.05)
+    else:
+        raise RuntimeError("الحافظة مشغولة ببرنامج ثاني")
+    try:
+        h = u.GetClipboardData(13)  # CF_UNICODETEXT
+        if not h:
+            return ""
+        ptr = k.GlobalLock(h)
+        try:
+            return ctypes.wstring_at(ptr) if ptr else ""
+        finally:
+            k.GlobalUnlock(h)
+    finally:
+        u.CloseClipboard()
+
+
+def _win_clipboard_set(text: str):
+    u, k = ctypes.windll.user32, ctypes.windll.kernel32
+    k.GlobalAlloc.restype = ctypes.c_void_p
+    k.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+    k.GlobalLock.restype = ctypes.c_void_p
+    k.GlobalLock.argtypes = [ctypes.c_void_p]
+    k.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    u.SetClipboardData.restype = ctypes.c_void_p
+    u.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+    data = text.encode("utf-16-le") + b"\x00\x00"
+    h = k.GlobalAlloc(0x0002, len(data))  # GMEM_MOVEABLE
+    ptr = k.GlobalLock(h)
+    ctypes.memmove(ptr, data, len(data))
+    k.GlobalUnlock(h)
+    for _ in range(10):
+        if u.OpenClipboard(None):
+            break
+        time.sleep(0.05)
+    else:
+        raise RuntimeError("الحافظة مشغولة ببرنامج ثاني")
+    try:
+        u.EmptyClipboard()
+        u.SetClipboardData(13, h)
+    finally:
+        u.CloseClipboard()
+
+
+@app.get("/api/clipboard/text")
+def clipboard_text_get():
+    if not _check_pin():
+        return jsonify({"ok": False, "error": "PIN غير صحيح"}), 401
+    if not IS_WINDOWS:
+        return jsonify({"ok": False, "error": "متاح على Windows فقط"}), 400
+    try:
+        text = _win_clipboard_get()
+        return jsonify({"ok": True, "text": text[:20000]})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@app.post("/api/clipboard/text")
+def clipboard_text_set():
+    if not _check_pin():
+        return jsonify({"ok": False, "error": "PIN غير صحيح"}), 401
+    if not IS_WINDOWS:
+        return jsonify({"ok": False, "error": "متاح على Windows فقط"}), 400
+    data = request.get_json(force=True, silent=True) or {}
+    text = str(data.get("text", ""))[:20000]
+    try:
+        _win_clipboard_set(text)
+        if data.get("paste"):
+            time.sleep(0.05)
+            pyautogui.hotkey("ctrl", "v")
+        return jsonify({"ok": True})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+# ---------------- PC sound to the phone (2.5.0, direct connections only) ----------------
+@app.get("/api/audio/stream")
+def audio_stream():
+    if not _check_pin():
+        return jsonify({"ok": False, "error": "PIN غير صحيح"}), 401
+    try:
+        import numpy as np
+        import soundcard as sc
+    except Exception:
+        return jsonify({"ok": False, "error": "مكتبة الصوت غير موجودة بالبرنامج"}), 501
+    rate = 24000
+    log_event("audio", "بدأ بث الصوت للموبايل", client_ip())
+
+    def generate():
+        try:
+            ctypes.windll.ole32.CoInitializeEx(None, 0)  # soundcard needs COM in this thread
+        except Exception:
+            pass
+        speaker = sc.default_speaker()
+        mic = sc.get_microphone(id=str(speaker.name), include_loopback=True)
+        with mic.recorder(samplerate=rate, channels=1, blocksize=1024) as rec:
+            while True:
+                data = rec.record(numframes=rate // 25)  # 40 ms
+                if data.ndim > 1:
+                    data = data.mean(axis=1)
+                yield (np.clip(data, -1.0, 1.0) * 32767).astype("<i2").tobytes()
+
+    return Response(generate(), mimetype="application/octet-stream",
+                    headers={"Cache-Control": "no-cache", "X-Audio-Rate": str(rate), "X-Audio-Channels": "1"})
+
+
 @app.get("/api/files/info")
 def files_info():
     if not _check_pin():
@@ -879,7 +1083,7 @@ def discovery_loop(stop_event: threading.Event, port: int):
 
 
 def run_http(port: int):
-    serve(app, host="0.0.0.0", port=port, threads=8)
+    serve(app, host="0.0.0.0", port=port, threads=12)
 
 
 class ServerController:

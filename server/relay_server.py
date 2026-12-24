@@ -12,7 +12,7 @@ from flask import Flask, jsonify, request, Response
 from flask_cors import CORS
 from waitress import serve
 
-APP_VERSION = "PRO 2.4.0 Neon"
+APP_VERSION = "PRO 2.5.0 Neon"
 if getattr(sys, "frozen", False):
     RUNTIME_DIR = os.path.dirname(os.path.abspath(sys.executable))
 else:
@@ -213,7 +213,7 @@ def _relay_core(device_id, subpath):
         return json_error(f"حجم الطلب أكبر من الحد المسموح {MAX_BODY_MB}MB", 413)
 
     safe_headers = {}
-    for key in ["Content-Type", "X-SatLink-PIN", "Accept"]:
+    for key in ["Content-Type", "X-SatLink-PIN", "X-SatLink-Client", "Accept"]:
         value = request.headers.get(key)
         if value:
             safe_headers[key] = value

@@ -3,7 +3,7 @@ plugins {
 }
 
 // Version comes from the release tag in CI (-PverName=2.4.0), otherwise the default below.
-def verName = (project.findProperty('verName') ?: '2.4.0').toString()
+def verName = (project.findProperty('verName') ?: '2.5.0').toString()
 def verParts = (verName.findAll(/\d+/) + ['0', '0', '0']).take(3).collect { it as int }
 def verCode = verParts[0] * 10000 + verParts[1] * 100 + verParts[2]
 

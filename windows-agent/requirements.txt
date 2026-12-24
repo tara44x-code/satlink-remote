@@ -7,3 +7,5 @@ qrcode[pil]==7.4.2
 waitress==3.0.0
 pystray==0.19.5
 requests==2.32.3
+soundcard==0.4.3
+numpy==1.26.4

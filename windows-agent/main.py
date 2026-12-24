@@ -25,6 +25,7 @@ from device_identity import (
     set_bool_option,
 )
 from remote_server import ServerController, read_recent_logs, safe_files_dir, server_state, log_event
+import remote_server
 from neon_theme import apply_neon, neon_line, BG as NEON_BG
 import updater
 import relay_client
@@ -334,6 +335,7 @@ class App(tk.Tk):
         self.after(2500, self.refresh_log_loop)
         self.after(20000, self.watchdog_loop)
         self.after(3000, self.first_run_firewall_check)
+        remote_server.SESSION_HOOK = self.on_new_session
         self._update_busy = False
         self._update_skipped = ""
         self.after(30000, self.update_loop)
@@ -391,6 +393,16 @@ class App(tk.Tk):
                 self.after(0, lambda: messagebox.showerror("التحديث", f"فشل التحديث:\n{e}"))
 
         threading.Thread(target=work, daemon=True).start()
+
+    def on_new_session(self, name, ip):
+        """Windows notification when a phone connects (runs in the server thread)."""
+        if not load_config().get("notify_on_connection", True):
+            return
+        try:
+            if self.tray_icon is not None:
+                self.tray_icon.notify(f"اتصل بحاسبتك: {name}\n{ip}", "SatLink Remote PRO")
+        except Exception:
+            pass
 
     # ---------------- Firewall 2.3.2 ----------------
     def first_run_firewall_check(self):
@@ -663,6 +675,7 @@ class App(tk.Tk):
         if not self._ask_master("تغيير PIN"):
             return
         rotate_pin()
+        remote_server.unblock_all_sessions()
         self.refresh()
         messagebox.showinfo("PIN", "تم تغيير رمز الدخول. استخدم الرمز الجديد في التطبيق.")
 

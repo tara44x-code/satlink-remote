@@ -43,7 +43,7 @@ jobs:
         shell: pwsh
         run: |
           $v = "PRO ${env:TAG} Neon"
-          foreach ($f in @("windows-agent/device_identity.py","windows-agent/remote_server.py","server/relay_server.py")) {
+          foreach ($f in @("windows-agent/device_identity.py","windows-agent/remote_server.py","windows-agent/relay_client.py","server/relay_server.py")) {
             (Get-Content $f -Raw -Encoding utf8) -replace 'APP_VERSION = "[^"]*"', "APP_VERSION = `"$v`"" | Set-Content $f -Encoding utf8 -NoNewline
           }
           (Get-Content server/server_tray.py -Raw -Encoding utf8) -replace 'SatLinkRelayServer - PRO [^"]*"', "SatLinkRelayServer - $v`"" | Set-Content server/server_tray.py -Encoding utf8 -NoNewline
@@ -54,7 +54,7 @@ jobs:
 
       - name: Build SatLinkRemotePRO.exe
         working-directory: windows-agent
-        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --icon assets/satlink_remote.ico --name SatLinkRemotePRO main.py
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --icon assets/satlink_remote.ico --collect-data soundcard --name SatLinkRemotePRO main.py
 
       - name: Package
         shell: pwsh
@@ -69,7 +69,7 @@ jobs:
           Copy-Item UNIFIED_START_HERE_AR.txt $out/
           Copy-Item REMOVE_OLD_SEPARATE_AUTOSTART.bat $out/
           Copy-Item ALLOW_FIREWALL.bat $out/
-          Copy-Item README_2_4_0_AR.txt $out/
+          Copy-Item README_2_5_0_AR.txt $out/
           Compress-Archive -Path $out -DestinationPath "$out.zip" -Force
 
       - name: Upload to release
