@@ -43,3 +43,26 @@ jobs:
           python-version: "3.11"
       - name: Syntax check
         run: python -m py_compile windows-agent/*.py server/*.py
+
+  windows:
+    name: windows ${{ matrix.arch }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, x86]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          architecture: ${{ matrix.arch }}
+      - name: Install and build
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller==6.10.0 -r windows-agent/requirements.txt -r server/requirements.txt
+          cd windows-agent
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --icon assets/satlink_remote.ico --collect-data soundcard --name SatLinkRemotePRO main.py
+      - name: Import check
+        working-directory: windows-agent
+        run: python -c "import soundcard, numpy, remote_server, updater; print('imports ok', soundcard.__version__ if hasattr(soundcard,'__version__') else '')"
