@@ -7,7 +7,7 @@ import sys
 APP_DIR = os.path.join(os.path.expanduser("~"), ".satlink_remote_pro")
 CONFIG_FILE = os.path.join(APP_DIR, "config.json")
 LOG_FILE = os.path.join(APP_DIR, "access_log.jsonl")
-APP_VERSION = "PRO 2.3.0 Neon"
+APP_VERSION = "PRO 2.3.2 Neon"
 
 
 def _ensure_dir():

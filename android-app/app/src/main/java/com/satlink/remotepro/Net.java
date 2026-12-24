@@ -187,4 +187,44 @@ public class Net {
         return readResponse(c);
     }
 
+
+    /** Simple GET that never throws on HTTP errors: returns {code, body}. Throws only when the address can't be reached. */
+    public static String[] rawGet(String url, int timeoutMs) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setRequestMethod("GET"); c.setConnectTimeout(timeoutMs); c.setReadTimeout(timeoutMs);
+        int code = c.getResponseCode();
+        InputStream is = code >= 400 ? c.getErrorStream() : c.getInputStream();
+        StringBuilder sb = new StringBuilder();
+        if (is != null) {
+            BufferedReader br = new BufferedReader(new InputStreamReader(is, "UTF-8"));
+            String line; while ((line = br.readLine()) != null && sb.length() < 8000) sb.append(line);
+            br.close();
+        }
+        return new String[]{String.valueOf(code), sb.toString()};
+    }
+
+    /**
+     * Finds out what is listening at baseUrl:
+     *  "agent" + JSON  -> SatLink Remote PRO program (port 47655)
+     *  "relay"         -> SatLinkRelayServer (port 7777)
+     *  "unknown"       -> something else answered
+     * Throws when nothing answers.
+     */
+    public static String[] probe(String baseUrl) throws Exception {
+        String b = baseUrl;
+        while (b.endsWith("/")) b = b.substring(0, b.length() - 1);
+        String[] info = rawGet(b + "/api/info", 3500);
+        if ("200".equals(info[0]) && info[1].contains("device_id")) return new String[]{"agent", info[1]};
+        String[] home = rawGet(b + "/", 3500);
+        if (home[1].contains("Relay Server")) return new String[]{"relay", home[1]};
+        return new String[]{"unknown", home[1]};
+    }
+
+    /** Replaces (or adds) the port of an http URL. */
+    public static String withPort(String url, int port) {
+        try {
+            URL u = new URL(url);
+            return u.getProtocol() + "://" + u.getHost() + ":" + port;
+        } catch (Exception e) { return url; }
+    }
 }

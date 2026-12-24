@@ -12,7 +12,7 @@ from flask import Flask, jsonify, request, Response
 from flask_cors import CORS
 from waitress import serve
 
-APP_VERSION = "PRO 2.3.0 Neon"
+APP_VERSION = "PRO 2.3.2 Neon"
 if getattr(sys, "frozen", False):
     RUNTIME_DIR = os.path.dirname(os.path.abspath(sys.executable))
 else:

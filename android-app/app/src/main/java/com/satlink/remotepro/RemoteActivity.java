@@ -10,7 +10,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * SatLink Remote PRO 2.3.1 Neon
+ * SatLink Remote PRO 2.3.2 Neon
  * - Full-screen remote view (no empty/black margins in "fill" mode, pan is clamped).
  * - Floating, collapsible neon control panel sized in dp and kept clear of system bars.
  * - Direct touch mode + Touchpad mode, keyboard keys, shortcuts and power actions.

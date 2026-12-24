@@ -391,7 +391,7 @@ def build_gui():
         return None
     root = tk.Tk()
     _root = root
-    root.title("SatLinkRelayServer - PRO 2.3.0 Neon")
+    root.title("SatLinkRelayServer - PRO 2.3.2 Neon")
     root.geometry("680x430")
     root.minsize(600, 420)
     root.configure(bg="#0b1220")

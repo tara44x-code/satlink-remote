@@ -55,6 +55,50 @@ def local_ip():
         return "127.0.0.1"
 
 
+def tailscale_ip() -> str:
+    """Returns this PC's Tailscale address (100.64.0.0/10) if Tailscale is installed and connected."""
+    try:
+        ips = {ai[4][0] for ai in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)}
+        for ip in sorted(ips):
+            a, b = [int(x) for x in ip.split(".")[:2]]
+            if a == 100 and 64 <= b <= 127:
+                return ip
+    except Exception:
+        pass
+    return ""
+
+
+FIREWALL_RULES = (("SatLink Agent 47655", 47655), ("SatLink Relay 7777", 7777))
+
+
+def firewall_rules_present() -> bool:
+    if not sys.platform.startswith("win"):
+        return True
+    try:
+        for name, _port in FIREWALL_RULES:
+            r = subprocess.run(["netsh", "advfirewall", "firewall", "show", "rule", f"name={name}"],
+                               capture_output=True, creationflags=0x08000000)
+            if r.returncode != 0:
+                return False
+        return True
+    except Exception:
+        return True
+
+
+def open_firewall_ports() -> bool:
+    """Asks Windows for admin permission (UAC) and opens TCP 47655 and 7777."""
+    try:
+        import ctypes
+        cmds = []
+        for name, port in FIREWALL_RULES:
+            cmds.append(f'netsh advfirewall firewall delete rule name="{name}"')
+            cmds.append(f'netsh advfirewall firewall add rule name="{name}" dir=in action=allow protocol=TCP localport={port} profile=any')
+        rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", "cmd.exe", "/c " + " & ".join(cmds), None, 0)
+        return rc > 32
+    except Exception:
+        return False
+
+
 def autostart_command() -> str:
     # When packaged, register the real EXE path, not PyInstaller's temporary path.
     if getattr(sys, "frozen", False):
@@ -288,6 +332,26 @@ class App(tk.Tk):
             self.after(800, self.hide_to_tray)
         self.after(2500, self.refresh_log_loop)
         self.after(20000, self.watchdog_loop)
+        self.after(3000, self.first_run_firewall_check)
+
+    # ---------------- Firewall 2.3.2 ----------------
+    def first_run_firewall_check(self):
+        cfg = load_config()
+        if cfg.get("firewall_asked", False) or firewall_rules_present():
+            return
+        cfg["firewall_asked"] = True
+        save_config(cfg)
+        if messagebox.askyesno("جدار الحماية",
+                               "حتى يكدر الموبايل يتصل بالحاسبة، لازم نفتح المنفذين 47655 و 7777 بجدار حماية Windows.\n\n"
+                               "راح يطلب منك Windows صلاحية المدير. توافق؟"):
+            self.fix_firewall()
+
+    def fix_firewall(self):
+        if open_firewall_ports():
+            log_event("firewall", "تم طلب فتح المنفذين 47655 و 7777", "localhost")
+            messagebox.showinfo("جدار الحماية", "إذا وافقت على رسالة Windows، المنفذين صاروا مفتوحين ✓")
+        else:
+            messagebox.showwarning("جدار الحماية", "ما انفتح. جرّب تشغل ALLOW_FIREWALL.bat من فولدر البرنامج.")
 
     # ---------------- Watchdog 2.3.0 ----------------
     def watchdog_loop(self):
@@ -369,8 +433,14 @@ class App(tk.Tk):
 
         self.qr_label = tk.Label(self, bg="#07111f")
         self.qr_label.place(x=635, y=120)
-        tk.Label(self, text="امسح QR أو استخدم البحث التلقائي من التطبيق", bg="#07111f", fg="#c7d7ec", font=("Segoe UI", 10)).place(x=590, y=355)
-        tk.Label(self, text="v2.3.0 Neon: تشغيل تلقائي مع Windows + حارس للسيرفر", bg="#07111f", fg="#8ebeff", font=("Segoe UI", 10)).place(x=580, y=382)
+        # address guide: which address/port goes where in the phone app
+        self.guide_manual_var = tk.StringVar()
+        self.guide_home_var = tk.StringVar()
+        self.guide_world_var = tk.StringVar()
+        tk.Label(self, textvariable=self.guide_manual_var, bg="#07111f", fg="#c7d7ec", font=("Segoe UI", 9)).place(x=575, y=338)
+        tk.Label(self, textvariable=self.guide_home_var, bg="#07111f", fg="#c7d7ec", font=("Segoe UI", 9)).place(x=575, y=358)
+        tk.Label(self, textvariable=self.guide_world_var, bg="#07111f", fg="#5ff59a", font=("Segoe UI", 9, "bold")).place(x=575, y=378)
+        tk.Button(self, text="فتح جدار الحماية", command=self.fix_firewall, bg="#17263d", fg="white", relief="flat", font=("Segoe UI", 9)).place(x=575, y=401, width=140, height=24)
 
         settings = tk.Frame(self, bg="#0d1b2f", highlightbackground="#1c416b", highlightthickness=1)
         settings.place(x=25, y=500, width=520, height=185)
@@ -415,6 +485,11 @@ class App(tk.Tk):
         self.id_var.set(self.cfg["device_id"])
         self.pin_var.set(str(self.cfg.get("pin", "")))
         self.ip_var.set(f"IP الحالي: {local_ip()}:{self.cfg.get('port', 47655)}")
+        ip_now = local_ip()
+        self.guide_manual_var.set(f"إضافة يدوي بالتطبيق: IP {ip_now}  |  Port {self.cfg.get('port', 47655)}")
+        self.guide_home_var.set(f"Relay بالبيت: http://{ip_now}:7777")
+        ts = tailscale_ip()
+        self.guide_world_var.set(f"Relay من أي مكان: http://{ts}:7777" if ts else "من أي مكان: ثبّت Tailscale (مجاني) بالحاسبة والموبايل")
         self.folder_var.set(safe_files_dir())
         enabled = bool(server_state.get("enabled", False))
         running = bool(server_state.get("running", False))

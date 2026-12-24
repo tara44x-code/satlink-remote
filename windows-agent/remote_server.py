@@ -24,7 +24,7 @@ from device_identity import load_config, normalize_digits, LOG_FILE
 
 DISCOVERY_PORT = 47656
 DISCOVERY_MAGIC = b"SATLINK_REMOTE_PRO_DISCOVER"
-APP_VERSION = "PRO 2.3.0 Neon"
+APP_VERSION = "PRO 2.3.2 Neon"
 MAX_UPLOAD_MB = 300
 
 # Remote control needs instant input: no 0.1s pause after every action, and no

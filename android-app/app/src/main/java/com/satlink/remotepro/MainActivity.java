@@ -51,7 +51,7 @@ public class MainActivity extends Activity {
         TextView title = tv("SatLink Remote PRO", 28, blue, 1);
         Neon.glowText(title, Neon.CYAN);
         root.addView(title);
-        root.addView(tv("المطور: مهند سات لنك  |  PRO 2.3.1 Neon", 13, Neon.MUTED, 0));
+        root.addView(tv("المطور: مهند سات لنك  |  PRO 2.3.2 Neon", 13, Neon.MUTED, 0));
         status = tv("الأجهزة المحفوظة تبقى موجودة. استخدم Wi‑Fi أو Relay للاتصال من أي مكان.", 14, Neon.GREEN, 0);
         root.addView(status);
         root.addView(Neon.divider(this));
@@ -87,7 +87,7 @@ public class MainActivity extends Activity {
     void showAbout() {
         new AlertDialog.Builder(this)
                 .setTitle("SatLink Remote PRO")
-                .setMessage("الإصدار: PRO 2.3.1 Neon\nالمطور: مهند سات لنك\n\nنسخة 2.3.0 Neon: ثيم نيون جديد، شاشة تحكم كاملة بدون حواف سوداء، لوحة تحكم عائمة، وضع Touchpad، اختصارات كيبورد، كتابة عربي، وأزرار الطاقة (قفل/سكون/إعادة تشغيل/إطفاء).\n\nالأمان: الاتصال يحتاج Owner Token + PIN، والجهاز يبقى باسمك المختار دون الاعتماد على IP ثابت.")
+                .setMessage("الإصدار: PRO 2.3.2 Neon\nالمطور: مهند سات لنك\n\nنسخة 2.3.0 Neon: ثيم نيون جديد، شاشة تحكم كاملة بدون حواف سوداء، لوحة تحكم عائمة، وضع Touchpad، اختصارات كيبورد، كتابة عربي، وأزرار الطاقة (قفل/سكون/إعادة تشغيل/إطفاء).\n\nالأمان: الاتصال يحتاج Owner Token + PIN، والجهاز يبقى باسمك المختار دون الاعتماد على IP ثابت.")
                 .setPositiveButton("تمام", null)
                 .show();
     }
@@ -205,21 +205,19 @@ public class MainActivity extends Activity {
         return out.toString().trim();
     }
 
-    String friendlyError(Exception e) {
-        String m = e.getMessage();
-        if (m == null) return e.toString();
-        if (m.contains("PIN") || m.contains("064a") || m.contains("0635")) {
-            return "PIN غير صحيح. امسح الرقم المحفوظ واكتب الرقم الأخضر الظاهر في برنامج الحاسبة.";
-        }
-        return m.length() > 220 ? m.substring(0, 220) : m;
-    }
+    String friendlyError(Exception e) { return Errors.friendly(e, null); }
 
+    String pinError(Exception e, String url, String pin) {
+        String msg = Errors.friendly(e, url);
+        if (msg.startsWith("PIN") && "1234".equals(pin)) msg += " (1234 هو Master PIN، مو PIN الاتصال)";
+        return msg;
+    }
 
     void askPinAndOpen(DeviceInfo d) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         final EditText input = new EditText(this);
-        input.setHint("PIN الظاهر على برنامج الحاسبة");
+        input.setHint("PIN الاتصال: 6 أرقام باللون الأخضر بنافذة البرنامج");
         input.setInputType(2);
         input.setText(prefs.getString("pin_" + d.id, ""));
         input.setSelectAllOnFocus(true);
@@ -247,7 +245,7 @@ public class MainActivity extends Activity {
                             });
                         } catch(Exception e) {
                             prefs.edit().remove("pin_" + d.id).apply();
-                            runOnUiThread(() -> Toast.makeText(this, "فشل الدخول: " + friendlyError(e), Toast.LENGTH_LONG).show());
+                            runOnUiThread(() -> Toast.makeText(this, "فشل الدخول: " + pinError(e, d.baseUrl(), pin), Toast.LENGTH_LONG).show());
                         }
                     }).start();
                 })
@@ -259,7 +257,7 @@ public class MainActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         final EditText input = new EditText(this);
-        input.setHint("PIN الظاهر على برنامج الحاسبة");
+        input.setHint("PIN الاتصال: 6 أرقام باللون الأخضر بنافذة البرنامج");
         input.setInputType(2);
         input.setText(prefs.getString("pin_" + d.id, ""));
         input.setSelectAllOnFocus(true);
@@ -287,7 +285,7 @@ public class MainActivity extends Activity {
                             });
                         } catch(Exception e) {
                             prefs.edit().remove("pin_" + d.id).apply();
-                            runOnUiThread(() -> Toast.makeText(this, "فشل الدخول: " + friendlyError(e), Toast.LENGTH_LONG).show());
+                            runOnUiThread(() -> Toast.makeText(this, "فشل الدخول: " + pinError(e, d.baseUrl(), pin), Toast.LENGTH_LONG).show());
                         }
                     }).start();
                 })
@@ -297,25 +295,71 @@ public class MainActivity extends Activity {
     void manualAdd() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(Neon.dp(this, 18), Neon.dp(this, 6), Neon.dp(this, 18), 0);
         EditText name = new EditText(this); name.setHint("اسم الجهاز"); name.setText("حاسبتي");
-        EditText ip = new EditText(this); ip.setHint("IP مثل 192.168.1.5");
+        EditText ip = new EditText(this); ip.setHint("IP مثل 192.168.0.190");
         EditText port = new EditText(this); port.setHint("Port"); port.setText("47655");
+        port.setInputType(2);
+        box.addView(tv("اكتب IP الحاسبة الظاهر بنافذة البرنامج. المنفذ لازم يكون 47655 (منفذ البرنامج)، مو 7777.", 13, Neon.MUTED, 0));
         box.addView(name); box.addView(ip); box.addView(port);
         new AlertDialog.Builder(this)
                 .setTitle("إضافة يدوي")
                 .setView(box)
-                .setPositiveButton("إضافة", (d,w)->{
+                .setPositiveButton("فحص وإضافة", (d,w)->{
+                    String deviceName = name.getText().toString().trim();
+                    String deviceIp = ip.getText().toString().trim().replace("http://", "").replace("https://", "");
+                    while (deviceIp.endsWith("/")) deviceIp = deviceIp.substring(0, deviceIp.length()-1);
+                    int p;
                     try {
-                        String deviceName = name.getText().toString().trim();
-                        String deviceIp = ip.getText().toString().trim();
-                        int p = Integer.parseInt(port.getText().toString().trim());
-                        addOrUpdateDevice(new DeviceInfo("MANUAL-"+System.currentTimeMillis(), deviceName.length()==0?"حاسبتي":deviceName, deviceIp, p, "PRO"), true);
-                        renderList();
-                    } catch(Exception e) { Toast.makeText(this, "تأكد من IP و Port", Toast.LENGTH_LONG).show(); }
+                        if (deviceIp.contains(":")) { // user typed 192.168.0.190:47655 in the IP field
+                            p = Integer.parseInt(deviceIp.substring(deviceIp.indexOf(':') + 1));
+                            deviceIp = deviceIp.substring(0, deviceIp.indexOf(':'));
+                        } else {
+                            p = Integer.parseInt(port.getText().toString().trim());
+                        }
+                    } catch (Exception e) { Toast.makeText(this, "تأكد من IP و Port", Toast.LENGTH_LONG).show(); return; }
+                    if (deviceIp.isEmpty()) { Toast.makeText(this, "اكتب IP الحاسبة", Toast.LENGTH_LONG).show(); return; }
+                    checkAndAddManual(deviceName.isEmpty() ? "حاسبتي" : deviceName, deviceIp, p);
                 })
                 .setNegativeButton("إلغاء", null).show();
     }
 
+    /** Checks what answers at ip:port, fixes the common port mix-up (7777 vs 47655) and saves the real device id. */
+    void checkAndAddManual(String deviceName, String deviceIp, int port) {
+        status.setText("جاري فحص " + deviceIp + ":" + port + " ...");
+        new Thread(() -> {
+            int p = port;
+            String note = "";
+            try {
+                String[] r = Net.probe("http://" + deviceIp + ":" + p);
+                if ("relay".equals(r[0]) && p != 47655) {
+                    String[] r2 = Net.probe("http://" + deviceIp + ":47655");
+                    if ("agent".equals(r2[0])) { r = r2; p = 47655; note = "صححت المنفذ إلى 47655 (المنفذ " + port + " هو منفذ السيرفر مو البرنامج). "; }
+                    else throw new Exception("المنفذ " + port + " هو منفذ السيرفر (Relay). منفذ برنامج الحاسبة هو 47655.");
+                }
+                if (!"agent".equals(r[0])) throw new Exception("العنوان يرد بس مو برنامج SatLink. " + Errors.PORTS_HINT + ".");
+                JSONObject info = new JSONObject(r[1]);
+                String id = info.optString("device_id", "MANUAL-" + System.currentTimeMillis());
+                DeviceInfo di = new DeviceInfo(id, deviceName, deviceIp, p, info.optString("version", "PRO"));
+                addOrUpdateDevice(di, true);
+                final String msg = note + "تمت إضافة الجهاز ✓ الحين اضغط دخول واكتب PIN الاتصال.";
+                runOnUiThread(() -> { renderList(); status.setText(msg); Toast.makeText(this, msg, Toast.LENGTH_LONG).show(); });
+            } catch (Exception e) {
+                final String err = Errors.friendly(e, "http://" + deviceIp + ":" + p);
+                runOnUiThread(() -> {
+                    status.setText("فشل الفحص");
+                    new AlertDialog.Builder(this)
+                            .setTitle("ما كدرت أوصل للحاسبة")
+                            .setMessage(err + "\n\nتريد تحفظ الجهاز على كل حال؟")
+                            .setPositiveButton("احفظه", (dd, ww) -> {
+                                addOrUpdateDevice(new DeviceInfo("MANUAL-" + System.currentTimeMillis(), deviceName, deviceIp, port, "PRO"), true);
+                                renderList();
+                            })
+                            .setNegativeButton("لا", null).show();
+                });
+            }
+        }).start();
+    }
 
     String cleanUrl(String raw) {
         String u = raw == null ? "" : raw.trim();
@@ -327,23 +371,56 @@ public class MainActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         EditText server = new EditText(this);
-        server.setHint("رابط السيرفر مثل http://192.168.1.10:7777 أو https://your-server.com");
+        server.setHint("مثل http://100.85.12.4:7777 (عنوان Tailscale) أو http://192.168.0.190:7777");
         server.setText(prefs.getString("relay_server", ""));
         EditText token = new EditText(this);
         token.setHint("Owner Token");
         token.setText(prefs.getString("owner_token", "SLR-CHANGE-ME-PRO-2026"));
-        box.addView(tv("اكتب نفس السيرفر ونفس Owner Token الموجودين في server_config.json و relay_config.json", 13, Neon.MUTED, 0));
+        box.setPadding(Neon.dp(this, 18), Neon.dp(this, 6), Neon.dp(this, 18), 0);
+        box.addView(tv("المنفذ لازم يكون 7777 (منفذ السيرفر). عنوان 192.168 يشتغل بس بالبيت، ومن برّه البيت استخدم عنوان Tailscale اللي يبدي بـ 100. والظاهر بنافذة البرنامج.", 13, Neon.MUTED, 0));
         box.addView(server); box.addView(token);
         new AlertDialog.Builder(this)
                 .setTitle("Relay الاتصال من أي مكان")
                 .setView(box)
                 .setPositiveButton("حفظ وتحديث الأجهزة", (d,w)->{
                     String srv = cleanUrl(server.getText().toString());
+                    if (!srv.isEmpty() && !srv.startsWith("http")) srv = "http://" + srv;
                     String tok = token.getText().toString().trim();
-                    prefs.edit().putString("relay_server", srv).putString("owner_token", tok).apply();
-                    relayListDevices(srv, tok);
+                    checkRelayAndList(srv, tok);
                 })
                 .setNegativeButton("إلغاء", null).show();
+    }
+
+    /** Checks the relay address first: fixes the 47655/7777 mix-up and explains other problems clearly. */
+    void checkRelayAndList(String srv, String tok) {
+        status.setText("جاري فحص السيرفر...");
+        new Thread(() -> {
+            String url = srv;
+            String note = "";
+            try {
+                String[] r = Net.probe(url);
+                if ("agent".equals(r[0])) {
+                    String fixed = Net.withPort(url, 7777);
+                    String[] r2 = Net.probe(fixed);
+                    if (!"relay".equals(r2[0])) throw new Exception("هذا عنوان برنامج الحاسبة (47655) مو السيرفر. منفذ السيرفر 7777، وما رد. تأكد إن SatLinkRelayServer شغال.");
+                    url = fixed; note = "صححت المنفذ إلى 7777. ";
+                } else if (!"relay".equals(r[0])) {
+                    throw new Exception("العنوان يرد بس مو سيرفر SatLink. " + Errors.PORTS_HINT + ".");
+                }
+                final String good = url, n = note;
+                prefs.edit().putString("relay_server", good).putString("owner_token", tok).apply();
+                runOnUiThread(() -> {
+                    if (!n.isEmpty()) Toast.makeText(this, n, Toast.LENGTH_LONG).show();
+                    relayListDevices(good, tok);
+                });
+            } catch (Exception e) {
+                final String err = Errors.friendly(e, url);
+                runOnUiThread(() -> {
+                    status.setText("فشل الاتصال بالسيرفر");
+                    new AlertDialog.Builder(this).setTitle("فشل Relay").setMessage(err).setPositiveButton("تمام", null).show();
+                });
+            }
+        }).start();
     }
 
     void relayListDevices(String relayServer, String ownerToken) {
@@ -374,9 +451,9 @@ public class MainActivity extends Activity {
                 }
                 saveDevices();
                 final int c = count;
-                runOnUiThread(() -> { renderList(); status.setText(c == 0 ? "لا يوجد جهاز متصل بالـ Relay. تأكد أن relay_client شغال على الحاسبة." : "تم تحديث أجهزة Relay: " + c); });
+                runOnUiThread(() -> { renderList(); status.setText(c == 0 ? "السيرفر شغال بس ماكو حاسبة مربوطة بيه. بنافذة البرنامج اضغط \"تشغيل Relay\" وتأكد إن Owner Token نفسه." : "تم تحديث أجهزة Relay: " + c); });
             } catch(Exception e) {
-                runOnUiThread(() -> Toast.makeText(this, "فشل Relay: " + friendlyError(e), Toast.LENGTH_LONG).show());
+                runOnUiThread(() -> Toast.makeText(this, "فشل Relay: " + Errors.friendly(e, relayServer), Toast.LENGTH_LONG).show());
                 runOnUiThread(() -> status.setText("فشل الاتصال بالـ Relay"));
             }
         }).start();
