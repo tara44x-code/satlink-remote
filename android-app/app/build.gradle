@@ -2,6 +2,11 @@ plugins {
     id 'com.android.application'
 }
 
+// Version comes from the release tag in CI (-PverName=2.4.0), otherwise the default below.
+def verName = (project.findProperty('verName') ?: '2.4.0').toString()
+def verParts = (verName.findAll(/\d+/) + ['0', '0', '0']).take(3).collect { it as int }
+def verCode = verParts[0] * 10000 + verParts[1] * 100 + verParts[2]
+
 android {
     namespace 'com.satlink.remotepro'
     compileSdk 34
@@ -10,8 +15,35 @@ android {
         applicationId 'com.satlink.remotepro'
         minSdk 23
         targetSdk 34
-        versionCode 232
-        versionName '2.3.2 Neon'
+        versionCode verCode
+        versionName verName + ' Neon'
+    }
+
+    // One fixed key for every build so new versions install over old ones (needed for auto-update).
+    // CI writes the key from the GitHub secrets SATLINK_KEYSTORE_B64 / SATLINK_KEYSTORE_PASSWORD.
+    // Without them the build still works, signed with a temporary debug key.
+    def ksFile = file('satlink-release.keystore')
+    def ksPass = System.getenv('SATLINK_KEYSTORE_PASSWORD') ?: ''
+    def hasKey = ksFile.exists() && !ksPass.isEmpty()
+    signingConfigs {
+        if (hasKey) {
+            satlink {
+                storeFile ksFile
+                storePassword ksPass
+                keyAlias 'satlink'
+                keyPassword ksPass
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            if (hasKey) signingConfig signingConfigs.satlink
+        }
+        release {
+            minifyEnabled false
+            signingConfig hasKey ? signingConfigs.satlink : signingConfigs.debug
+        }
     }
 
     compileOptions {

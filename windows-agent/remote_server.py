@@ -24,7 +24,7 @@ from device_identity import load_config, normalize_digits, LOG_FILE
 
 DISCOVERY_PORT = 47656
 DISCOVERY_MAGIC = b"SATLINK_REMOTE_PRO_DISCOVER"
-APP_VERSION = "PRO 2.3.2 Neon"
+APP_VERSION = "PRO 2.4.0 Neon"
 MAX_UPLOAD_MB = 300
 
 # Remote control needs instant input: no 0.1s pause after every action, and no
@@ -220,6 +220,26 @@ def file_roots():
         {"key": "downloads", "name": "التنزيلات Downloads", "path": _user_folder("Downloads")},
         {"key": "documents", "name": "المستندات Documents", "path": _user_folder("Documents")},
     ]
+    # 2.4.0: every drive on the PC (C:, D:, E:, F: ...) so the phone can reach all partitions.
+    cfg = load_config()
+    if IS_WINDOWS and cfg.get("allow_all_drives", True):
+        try:
+            mask = ctypes.windll.kernel32.GetLogicalDrives()
+        except Exception:
+            mask = 0
+        for i in range(26):
+            if not (mask >> i) & 1:
+                continue
+            letter = chr(65 + i)
+            path = f"{letter}:\\"
+            try:
+                kind = ctypes.windll.kernel32.GetDriveTypeW(path)  # 2 removable, 3 fixed, 4 network, 5 cd
+            except Exception:
+                kind = 3
+            if kind not in (2, 3, 4) or not os.path.isdir(path):
+                continue
+            label = {2: "فلاش/قرص خارجي", 4: "قرص شبكة"}.get(kind, "قرص")
+            roots.append({"key": f"drive_{letter}", "name": f"{label} {letter}:", "path": path})
     # Remove duplicate paths while keeping order.
     out = []
     seen = set()

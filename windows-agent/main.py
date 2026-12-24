@@ -26,6 +26,7 @@ from device_identity import (
 )
 from remote_server import ServerController, read_recent_logs, safe_files_dir, server_state, log_event
 from neon_theme import apply_neon, neon_line, BG as NEON_BG
+import updater
 import relay_client
 
 try:
@@ -333,6 +334,63 @@ class App(tk.Tk):
         self.after(2500, self.refresh_log_loop)
         self.after(20000, self.watchdog_loop)
         self.after(3000, self.first_run_firewall_check)
+        self._update_busy = False
+        self._update_skipped = ""
+        self.after(30000, self.update_loop)
+
+    # ---------------- Online auto-update 2.4.0 ----------------
+    def update_loop(self):
+        """Checks GitHub Releases 30s after start and then every 6 hours."""
+        try:
+            if load_config().get("auto_update", True):
+                self.check_for_update(silent=True)
+        finally:
+            self.after(6 * 3600 * 1000, self.update_loop)
+
+    def check_for_update(self, silent=False):
+        if self._update_busy:
+            return
+        self._update_busy = True
+
+        def work():
+            try:
+                found = updater.check_latest(APP_VERSION)
+            except Exception as e:
+                found = None
+                if not silent:
+                    self.after(0, lambda: messagebox.showwarning("التحديث", f"ما كدرت أفحص التحديثات:\n{e}"))
+            self._update_busy = False
+            if found:
+                self.after(0, lambda f=found: self.offer_update(*f))
+            elif not silent:
+                self.after(0, lambda: messagebox.showinfo("التحديث", f"عندك آخر نسخة ✓\n{APP_VERSION}"))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def offer_update(self, tag, url, notes):
+        if self._update_skipped == tag:
+            return
+        if not updater.can_self_update():
+            messagebox.showinfo("تحديث جديد", f"أكو نسخة جديدة {tag}.\nنزّلها من صفحة Releases بـ GitHub.")
+            self._update_skipped = tag
+            return
+        if self.state() == "withdrawn":
+            self.show_window()
+        msg = f"أكو نسخة جديدة: {tag}\nنسختك: {APP_VERSION}\n\n{notes[:500]}\n\nأحدّث هسه؟ البرنامج يتسكر ويرجع يفتح وحده، وإعداداتك تبقى."
+        if not messagebox.askyesno("تحديث جديد", msg):
+            self._update_skipped = tag
+            return
+        self.relay_status_var.set(f"⇩ جاري تنزيل التحديث {tag} ...")
+
+        def work():
+            try:
+                updater.download_and_install(url, progress=lambda pct: self.after(0, lambda: self.relay_status_var.set(f"⇩ تنزيل التحديث {tag}: {pct}%")))
+                log_event("update", f"تحديث إلى {tag}", "localhost")
+                self.after(0, lambda: self.exit_app(skip_master=True))
+            except Exception as e:
+                self.after(0, lambda: messagebox.showerror("التحديث", f"فشل التحديث:\n{e}"))
+
+        threading.Thread(target=work, daemon=True).start()
 
     # ---------------- Firewall 2.3.2 ----------------
     def first_run_firewall_check(self):
@@ -441,6 +499,7 @@ class App(tk.Tk):
         tk.Label(self, textvariable=self.guide_home_var, bg="#07111f", fg="#c7d7ec", font=("Segoe UI", 9)).place(x=575, y=358)
         tk.Label(self, textvariable=self.guide_world_var, bg="#07111f", fg="#5ff59a", font=("Segoe UI", 9, "bold")).place(x=575, y=378)
         tk.Button(self, text="فتح جدار الحماية", command=self.fix_firewall, bg="#17263d", fg="white", relief="flat", font=("Segoe UI", 9)).place(x=575, y=401, width=140, height=24)
+        tk.Button(self, text="فحص التحديثات", command=lambda: self.check_for_update(silent=False), bg="#6f42c1", fg="white", relief="flat", font=("Segoe UI", 9)).place(x=725, y=401, width=140, height=24)
 
         settings = tk.Frame(self, bg="#0d1b2f", highlightbackground="#1c416b", highlightthickness=1)
         settings.place(x=25, y=500, width=520, height=185)
@@ -527,7 +586,21 @@ class App(tk.Tk):
         relay_msg = relay_status.get("message", "")
         auto_txt = "تلقائي" if self.cfg.get("relay_auto_start", False) else "يدوي"
         self.relay_info_var.set(f"{relay_url} | {relay_msg or 'Token محفوظ'} | {auto_txt}")
-        data = f"satlink://add?ip={local_ip()}&port={self.cfg.get('port',47655)}&id={self.cfg['device_id']}&name={self.cfg['device_name']}"
+        # 2.4.0: the QR carries everything the phone needs (device + Relay + token), so nothing is typed by hand.
+        from urllib.parse import urlencode
+        ip_now = local_ip()
+        params = {
+            "ip": ip_now,
+            "port": self.cfg.get("port", 47655),
+            "id": self.cfg["device_id"],
+            "name": self.cfg["device_name"],
+            "relay": f"http://{ip_now}:7777",
+            "token": str(self.cfg.get("owner_token", "SLR-CHANGE-ME-PRO-2026")).strip(),
+        }
+        ts = tailscale_ip()
+        if ts:
+            params["ts"] = f"http://{ts}:7777"
+        data = "satlink://add?" + urlencode(params)
         img = qrcode.make(data).resize((210, 210))
         self.qr_img = ImageTk.PhotoImage(img)
         self.qr_label.configure(image=self.qr_img)
@@ -752,6 +825,7 @@ class App(tk.Tk):
             pystray.MenuItem("تشغيل الاتصال", start_conn),
             pystray.MenuItem("إيقاف الاتصال", stop_conn),
             pystray.MenuItem("تشغيل Relay", lambda icon=None, item=None: self.after(0, self.start_relay_client)),
+            pystray.MenuItem("فحص التحديثات", lambda icon=None, item=None: self.after(0, lambda: self.check_for_update(silent=False))),
             pystray.MenuItem("خروج", exit_program),
         )
         self.tray_icon = pystray.Icon("SatLinkRemotePRO", make_tray_image(), "SatLink Remote PRO", menu)
@@ -775,8 +849,8 @@ class App(tk.Tk):
         else:
             self.exit_app()
 
-    def exit_app(self):
-        if not self._ask_master("خروج من البرنامج"):
+    def exit_app(self, skip_master=False):
+        if not skip_master and not self._ask_master("خروج من البرنامج"):
             return
         try:
             if self.relay_stop_event is not None:

@@ -23,6 +23,48 @@ public class MainActivity extends Activity {
         build();
         loadSavedDevices();
         renderList();
+        handleDeepLink(getIntent());
+        Updater.check(this, true);
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        handleDeepLink(intent);
+    }
+
+    /** satlink://add?... from the QR on the PC: adds the device and sets up Relay with no typing. */
+    void handleDeepLink(Intent in) {
+        if (in == null || in.getData() == null) return;
+        android.net.Uri u = in.getData();
+        in.setData(null);
+        if (!"satlink".equals(u.getScheme())) return;
+        String ip = u.getQueryParameter("ip"), id = u.getQueryParameter("id"), name = u.getQueryParameter("name");
+        String relay = u.getQueryParameter("relay"), ts = u.getQueryParameter("ts"), token = u.getQueryParameter("token");
+        int port = 47655;
+        try { port = Integer.parseInt(u.getQueryParameter("port")); } catch (Exception ignored) {}
+        if (ip != null && id != null) {
+            addOrUpdateDevice(new DeviceInfo(id, name == null || name.isEmpty() ? "حاسبتي" : name, ip, port, "PRO"), true);
+            renderList();
+        }
+        if (token == null || token.isEmpty() || (relay == null && ts == null)) {
+            Toast.makeText(this, "تمت إضافة الجهاز من QR ✓", Toast.LENGTH_LONG).show();
+            return;
+        }
+        prefs.edit().putString("relay_server_lan", relay == null ? "" : relay).putString("relay_server_ts", ts == null ? "" : ts).apply();
+        status.setText("تم قراءة QR ✓ جاري إعداد Relay...");
+        final String lan = relay, tail = ts, tok = token;
+        new Thread(() -> {
+            String chosen = lan != null ? lan : tail;
+            // Tailscale works at home and outside, so prefer it when it answers
+            if (tail != null) {
+                try { if ("relay".equals(Net.probe(tail)[0])) chosen = tail; } catch (Exception ignored) {}
+            }
+            final String srv = chosen;
+            runOnUiThread(() -> {
+                Toast.makeText(this, "تم الإعداد من QR ✓", Toast.LENGTH_LONG).show();
+                checkRelayAndList(srv, tok);
+            });
+        }).start();
     }
 
     TextView tv(String t, int sp, int color, int style) {
@@ -51,7 +93,7 @@ public class MainActivity extends Activity {
         TextView title = tv("SatLink Remote PRO", 28, blue, 1);
         Neon.glowText(title, Neon.CYAN);
         root.addView(title);
-        root.addView(tv("المطور: مهند سات لنك  |  PRO 2.3.2 Neon", 13, Neon.MUTED, 0));
+        root.addView(tv("المطور: مهند سات لنك  |  " + Updater.currentVersion(this) + "", 13, Neon.MUTED, 0));
         status = tv("الأجهزة المحفوظة تبقى موجودة. استخدم Wi‑Fi أو Relay للاتصال من أي مكان.", 14, Neon.GREEN, 0);
         root.addView(status);
         root.addView(Neon.divider(this));
@@ -87,8 +129,9 @@ public class MainActivity extends Activity {
     void showAbout() {
         new AlertDialog.Builder(this)
                 .setTitle("SatLink Remote PRO")
-                .setMessage("الإصدار: PRO 2.3.2 Neon\nالمطور: مهند سات لنك\n\nنسخة 2.3.0 Neon: ثيم نيون جديد، شاشة تحكم كاملة بدون حواف سوداء، لوحة تحكم عائمة، وضع Touchpad، اختصارات كيبورد، كتابة عربي، وأزرار الطاقة (قفل/سكون/إعادة تشغيل/إطفاء).\n\nالأمان: الاتصال يحتاج Owner Token + PIN، والجهاز يبقى باسمك المختار دون الاعتماد على IP ثابت.")
+                .setMessage("الإصدار: " + Updater.currentVersion(this) + "\nالمطور: مهند سات لنك\n\nالجديد: تحديث تلقائي أونلاين، إعداد كامل من QR بدون كتابة، وكل أقراص الحاسبة بمدير الملفات.\n\nالأمان: الاتصال يحتاج Owner Token + PIN، والجهاز يبقى باسمك المختار دون الاعتماد على IP ثابت.")
                 .setPositiveButton("تمام", null)
+                .setNeutralButton("فحص التحديثات", (d, w) -> Updater.check(this, false))
                 .show();
     }
 

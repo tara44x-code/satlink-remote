@@ -17,13 +17,21 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
+      - name: Load signing key
+        env:
+          KS_B64: ${{ secrets.SATLINK_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS_B64" ]; then echo "$KS_B64" | base64 -d > android-app/app/satlink-release.keystore; echo "signing key loaded"; else echo "::warning::SATLINK_KEYSTORE_B64 secret missing - APK signed with a temporary key, updates will not install over it"; fi
+
       - name: Build APK
         working-directory: android-app
-        run: gradle assembleDebug --no-daemon
+        env:
+          SATLINK_KEYSTORE_PASSWORD: ${{ secrets.SATLINK_KEYSTORE_PASSWORD }}
+        run: gradle assembleRelease --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: SatLinkRemotePRO-Android-APK
-          path: android-app/app/build/outputs/apk/debug/app-debug.apk
+          path: android-app/app/build/outputs/apk/release/app-release.apk
           retention-days: 14
 
   python:

@@ -39,6 +39,15 @@ jobs:
           python -m pip install -r windows-agent/requirements.txt
           python -m pip install -r server/requirements.txt
 
+      - name: Set version from tag
+        shell: pwsh
+        run: |
+          $v = "PRO ${env:TAG} Neon"
+          foreach ($f in @("windows-agent/device_identity.py","windows-agent/remote_server.py","server/relay_server.py")) {
+            (Get-Content $f -Raw -Encoding utf8) -replace 'APP_VERSION = "[^"]*"', "APP_VERSION = `"$v`"" | Set-Content $f -Encoding utf8 -NoNewline
+          }
+          (Get-Content server/server_tray.py -Raw -Encoding utf8) -replace 'SatLinkRelayServer - PRO [^"]*"', "SatLinkRelayServer - $v`"" | Set-Content server/server_tray.py -Encoding utf8 -NoNewline
+
       - name: Build SatLinkRelayServer.exe
         working-directory: server
         run: python -m PyInstaller --noconfirm --clean --onefile --windowed --icon satlink_server_icon.ico --name SatLinkRelayServer server_tray.py
@@ -60,6 +69,7 @@ jobs:
           Copy-Item UNIFIED_START_HERE_AR.txt $out/
           Copy-Item REMOVE_OLD_SEPARATE_AUTOSTART.bat $out/
           Copy-Item ALLOW_FIREWALL.bat $out/
+          Copy-Item README_2_4_0_AR.txt $out/
           Compress-Archive -Path $out -DestinationPath "$out.zip" -Force
 
       - name: Upload to release
@@ -84,12 +94,20 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      - name: Load signing key
+        env:
+          KS_B64: ${{ secrets.SATLINK_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS_B64" ]; then echo "$KS_B64" | base64 -d > android-app/app/satlink-release.keystore; echo "signing key loaded"; else echo "::warning::SATLINK_KEYSTORE_B64 secret missing - APK signed with a temporary key, updates will not install over it"; fi
+
       - name: Build APK
         working-directory: android-app
-        run: gradle assembleDebug --no-daemon
+        env:
+          SATLINK_KEYSTORE_PASSWORD: ${{ secrets.SATLINK_KEYSTORE_PASSWORD }}
+        run: gradle assembleRelease --no-daemon -PverName=${TAG}
 
       - name: Rename APK
-        run: cp android-app/app/build/outputs/apk/debug/app-debug.apk "SatLinkRemotePRO_${TAG}_Android.apk"
+        run: cp android-app/app/build/outputs/apk/release/app-release.apk "SatLinkRemotePRO_${TAG}_Android.apk"
 
       - name: Upload to release
         uses: softprops/action-gh-release@v2
